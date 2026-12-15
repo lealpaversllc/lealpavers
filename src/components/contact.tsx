@@ -3,6 +3,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2 } from 'lucide-react'
 import Image from 'next/image'
+import Script from 'next/script'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 
@@ -19,6 +20,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { site } from '@/data/site'
+import { getRecaptchaToken, RECAPTCHA_SITE_KEY } from '@/lib/recaptcha-client'
 import { type ContactSchema, contactSchema } from '@/lib/schemas/contact'
 
 declare global {
@@ -51,7 +53,7 @@ export function Contact() {
   async function handleSubmitForm(data: ContactSchema) {
     let result: SendEmailResult
     try {
-      result = await SendEmail(data)
+      result = await SendEmail(data, await getRecaptchaToken())
     } catch (error) {
       // The action itself never throws; this is the transport failing
       // (offline, deploy swapped mid-request). Without it the promise
@@ -69,9 +71,10 @@ export function Contact() {
     }
 
     // The agency's Google Ads conversion fires on this event, so it only
-    // counts leads that actually went out. The action reports a filled
-    // honeypot as ok to fool bots; keep those out of the conversions too.
-    if (!data.company) {
+    // counts leads that actually went out. The action reports spam it
+    // dropped (honeypot, sales pitches) as ok to fool the sender; `lead`
+    // keeps those out of the conversions.
+    if (result.lead) {
       window.dataLayer = window.dataLayer || []
       window.dataLayer.push({ event: 'lead_form_success' })
     }
@@ -88,6 +91,13 @@ export function Contact() {
       className="py-section bg-brand-900 w-full bg-[url(/assets/hero/contact-bg.webp)] bg-cover bg-center bg-no-repeat"
       aria-labelledby="contact-title"
     >
+      {RECAPTCHA_SITE_KEY && (
+        <Script
+          id="recaptcha"
+          src={`https://www.google.com/recaptcha/api.js?render=${RECAPTCHA_SITE_KEY}`}
+          strategy="lazyOnload"
+        />
+      )}
       <div className="container flex justify-center gap-10">
         <Image
           src="/assets/hero/contact.webp"
@@ -252,6 +262,30 @@ export function Contact() {
                   'Send'
                 )}
               </Button>
+
+              {/* Google allows hiding the floating badge (globals.css) only
+                  if this notice sits next to the protected form. */}
+              <p className="text-center text-xs text-white/70">
+                This site is protected by reCAPTCHA and the Google{' '}
+                <a
+                  href="https://policies.google.com/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline hover:text-white"
+                >
+                  Privacy Policy
+                </a>{' '}
+                and{' '}
+                <a
+                  href="https://policies.google.com/terms"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline hover:text-white"
+                >
+                  Terms of Service
+                </a>{' '}
+                apply.
+              </p>
             </form>
           </Form>
         </div>

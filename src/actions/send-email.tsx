@@ -4,11 +4,21 @@ import { headers } from 'next/headers'
 import { Resend } from 'resend'
 
 import { EmailTemplate } from '@/components/email-template'
+import { site } from '@/data/site'
 import { log } from '@/lib/log'
 import { rateLimit } from '@/lib/rate-limit'
+import { verifyRecaptcha } from '@/lib/recaptcha'
 import { type ContactSchema, contactSchema } from '@/lib/schemas/contact'
+import { checkSpam } from '@/lib/spam-filter'
 
-export type SendEmailResult = { ok: true } | { ok: false; error: string }
+/**
+ * `lead` is false when the request was quietly dropped as spam. The visitor
+ * still sees a success message (no signal for the spammer to adapt to), but
+ * the form must not fire the Google Ads conversion for it.
+ */
+export type SendEmailResult =
+  | { ok: true; lead: boolean }
+  | { ok: false; error: string }
 
 const TO = process.env.CONTACT_TO_EMAIL ?? 'info@lealpaversdesign.com'
 const FROM =
@@ -26,9 +36,12 @@ async function clientIp(): Promise<string> {
   return forwarded?.split(',')[0]?.trim() || h.get('x-real-ip') || 'unknown'
 }
 
-export async function SendEmail(data: ContactSchema): Promise<SendEmailResult> {
+export async function SendEmail(
+  data: ContactSchema,
+  recaptchaToken?: string,
+): Promise<SendEmailResult> {
   try {
-    return await sendEmail(data)
+    return await sendEmail(data, recaptchaToken)
   } catch (error) {
     // Anything that escaped the happy path below (headers(), Resend client
     // construction, ...). Log it with a stack and keep the response friendly
@@ -38,7 +51,10 @@ export async function SendEmail(data: ContactSchema): Promise<SendEmailResult> {
   }
 }
 
-async function sendEmail(data: ContactSchema): Promise<SendEmailResult> {
+async function sendEmail(
+  data: ContactSchema,
+  recaptchaToken: unknown,
+): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY
   if (!apiKey) {
     log.error('contact.misconfigured', { missing: 'RESEND_API_KEY' })
@@ -65,7 +81,24 @@ async function sendEmail(data: ContactSchema): Promise<SendEmailResult> {
   // Honeypot filled in means a bot: pretend it worked, send nothing.
   if (company) {
     log.info('contact.honeypot', { ip, email })
-    return { ok: true }
+    return { ok: true, lead: false }
+  }
+
+  // Sales pitches typed by people get past the honeypot and reCAPTCHA alike.
+  // Same treatment: look like it worked, send nothing. The message is logged
+  // so a false positive can be found and the rules in spam-filter.ts tuned.
+  const spam = checkSpam({ name, email, address, description })
+  if (spam.spam) {
+    log.info('contact.spam_filtered', {
+      ip,
+      name,
+      email,
+      phone,
+      score: spam.score,
+      reasons: spam.reasons,
+      description,
+    })
+    return { ok: true, lead: false }
   }
 
   // Throttle after the honeypot so bots do not burn a real visitor's quota
@@ -81,6 +114,26 @@ async function sendEmail(data: ContactSchema): Promise<SendEmailResult> {
     return {
       ok: false,
       error: `Too many requests. Please try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+    }
+  }
+
+  // After the rate limit so a flood cannot run up calls to Google.
+  const captcha = await verifyRecaptcha(
+    typeof recaptchaToken === 'string' ? recaptchaToken : undefined,
+    ip,
+  )
+  if (!captcha.ok) {
+    log.warn('contact.recaptcha_failed', {
+      ip,
+      email,
+      reason: captcha.reason,
+      score: captcha.score,
+    })
+    // A real person can land here too (low score on a shared network, a
+    // privacy extension blocking Google), so give them a way through.
+    return {
+      ok: false,
+      error: `We could not verify your request. Please try again, or call or text us at ${site.phone.display}.`,
     }
   }
 
@@ -105,6 +158,12 @@ async function sendEmail(data: ContactSchema): Promise<SendEmailResult> {
     return { ok: false, error: GENERIC_FAILURE }
   }
 
-  log.info('contact.sent', { ip, email, resendId: sent?.id })
-  return { ok: true }
+  log.info('contact.sent', {
+    ip,
+    email,
+    resendId: sent?.id,
+    recaptchaScore: captcha.score,
+    recaptchaSkipped: captcha.skipped,
+  })
+  return { ok: true, lead: true }
 }
