@@ -208,3 +208,9 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* reCAPTCHA v3's floating badge would cover the mobile CTA. Hiding it is
+   allowed because the contact form carries Google's notice instead. */
+.grecaptcha-badge {
+  visibility: hidden;
+}
